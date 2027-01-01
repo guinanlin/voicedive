@@ -82,4 +82,10 @@ public sealed class AgentTests : IDisposable
         Assert.Equal(404, (int)(await web.GetAsync(q["callback_url"].Replace("/callback", "/favicon.ico"))).StatusCode); Assert.Equal(200, (int)(await web.GetAsync($"{q["callback_url"]}?state={q["state"]}&code=once")).StatusCode);
         await t; Assert.Equal(Link.Steps.Done, link.Step); Assert.Equal("sk-made-up", brain.Key); Assert.Contains(mock.Asked, x => x.Path == "auth/keys" && x.Body.Contains("once")); return 0;
     });
+    [Fact] public void BailianAsksItsOwnDecisionAddress() => Run(Tongue.Zh, async () =>
+    {
+        agent = new(stage, new Brain(ModelHome.Bailian, "sk-made-up", "llm-test", mock.At), new Settings(), null, null, () => throw new InvalidOperationException());
+        agent.Mouth.OnSay = said.Add; stage.Did = a => { acts.Add(a); did.Add(a.Summary); stage.Follow(a); };
+        await Say("点一下李娜"); Assert.Equal("李娜", Assert.IsType<Click>(Assert.Single(acts)).Item.Name); Assert.Contains(mock.Asked, x => x.Path == "systemone" && x.Body.Contains("decision-model"));
+    });
 }

@@ -14,13 +14,13 @@ namespace VoiceDive;
 sealed class Welcome : Window
 {
     /// <summary>Said wherever the key is asked for. Keep in step with the privacy section of the README.</summary>
-    static string Notice => L("你说的话、屏幕上的文字和记忆文档，有时还有截图，会发给 OpenRouter 上的模型。录音不上传。", "What you say, the text on your screen and your memory document, and sometimes a screenshot, go to models on OpenRouter. Recordings are never uploaded.");
-    readonly Link link; readonly Agent agent; readonly Action done; readonly Action<Tongue> speak; readonly Grid stage = new(); readonly StackPanel marks = Look.Row(0); int page; bool pasting; readonly SolidColorBrush white = Brushes.White; static SolidColorBrush Pale(double a) => Look.Brush(0xFFFFFF, a);
+    string Notice => agent.Brain.Home == ModelHome.Bailian ? L("你说的话、屏幕上的文字和记忆文档，有时还有截图，会发给阿里云百炼上的模型。录音不上传。", "What you say, the text on your screen and your memory document, and sometimes a screenshot, go to models on Alibaba Cloud Bailian. Recordings are never uploaded.") : L("你说的话、屏幕上的文字和记忆文档，有时还有截图，会发给 OpenRouter 上的模型。录音不上传。", "What you say, the text on your screen and your memory document, and sometimes a screenshot, go to models on OpenRouter. Recordings are never uploaded.");
+    readonly Link link; readonly Agent agent; readonly Action done; readonly Action<Tongue> speak; readonly Action<ModelHome> choose; readonly Action<string> remember; readonly Grid stage = new(); readonly StackPanel marks = Look.Row(0); int page; bool pasting; string workspace; readonly SolidColorBrush white = Brushes.White; static SolidColorBrush Pale(double a) => Look.Brush(0xFFFFFF, a);
 
-    public Welcome(Link link, Agent agent, int page, Action<Tongue> speak, Action done)
+    public Welcome(Link link, Agent agent, int page, Action<Tongue> speak, Action done, Action<ModelHome> choose, Action<string> remember, string? workspace)
     {
-        this.link = link; this.agent = agent; this.page = page; this.speak = speak; this.done = done;
-        Title = "VoiceDive"; Width = 640; Height = 560; WindowStyle = WindowStyle.None; ResizeMode = ResizeMode.NoResize; WindowStartupLocation = WindowStartupLocation.CenterScreen; FontFamily = Look.Words; Foreground = white; Background = Look.Brush(0x06264C); UseLayoutRounding = true; Icon = System.Windows.Media.Imaging.BitmapFrame.Create(new Uri("pack://application:,,,/VoiceDive;component/VoiceDive.ico"));
+        this.link = link; this.agent = agent; this.page = page; this.speak = speak; this.done = done; this.choose = choose; this.remember = remember; this.workspace = workspace ?? "";
+        Title = "VoiceDive"; Width = 640; Height = 640; WindowStyle = WindowStyle.None; ResizeMode = ResizeMode.NoResize; WindowStartupLocation = WindowStartupLocation.CenterScreen; FontFamily = Look.Words; Foreground = white; Background = Look.Brush(0x06264C); UseLayoutRounding = true; Icon = System.Windows.Media.Imaging.BitmapFrame.Create(new Uri("pack://application:,,,/VoiceDive;component/VoiceDive.ico"));
         var all = new Grid(); all.Children.Add(new Ocean()); all.Children.Add(stage); marks.HorizontalAlignment = HorizontalAlignment.Center; marks.VerticalAlignment = VerticalAlignment.Bottom; marks.Margin = new(0, 0, 0, 18); all.Children.Add(marks); Content = all;
         var close = Look.Dot("\uE8BB", L("关闭", "Close"), Pale(0.8), Close); close.Width = 34; close.Height = 30; close.HorizontalAlignment = HorizontalAlignment.Right; close.VerticalAlignment = VerticalAlignment.Top; close.Margin = new(0, 8, 8, 0); all.Children.Add(close);
         MouseLeftButtonDown += (_, e) => { if (e.ButtonState == MouseButtonState.Pressed) try { DragMove(); } catch (InvalidOperationException) { } };
@@ -51,17 +51,50 @@ sealed class Welcome : Window
     FrameworkElement Private(string s) { var lk = Look.Sign("\uE72E", 12); lk.Foreground = Pale(0.75); lk.VerticalAlignment = VerticalAlignment.Top; lk.Margin = new(0, 3, 0, 0); var t = Look.Text(s, 12, Pale(0.75), null, true); t.LineHeight = 18; t.MaxWidth = 470; return Look.Row(8, lk, t); }
 
     Grid Hello() => Spread((Sea(150, Wave.Motions.Calm), -1), (Head(L("说句话，电脑就动起来", "Say it. Your PC does it."), L("按一次 Q + 空格，之后不用再碰键盘。\n它看着屏幕，听你说，替你点。", "Press Q + Space once, then leave the keyboard alone.\nIt sees your screen, hears you, and clicks for you.")), 36), (Main(L("开始设置", "Set Up"), () => Go(1)), -1));
+    Button Choice(string s, bool on, Action f) => on ? Look.Pill(s, true, f) : Look.Plain(s, 14, 0.78, f);
+    Grid Field(string hint, string value, out TextBox box)
+    {
+        box = new TextBox { Width = 300, Height = 36, FontSize = 14, Background = Brushes.Transparent, Foreground = white, CaretBrush = white, BorderThickness = default, VerticalContentAlignment = VerticalAlignment.Center, Padding = new(12, 0, 12, 0), Text = value }; AutomationProperties.SetName(box, hint);
+        var ghost = Look.Text(hint, 14, Pale(0.6)); ghost.Margin = new(15, 0, 0, 0); ghost.IsHitTestVisible = false; ghost.Show(value.Length == 0);
+        var typed = box; typed.TextChanged += (_, _) => ghost.Show(typed.Text.Length == 0);
+        var hold = new Grid(); hold.Children.Add(box); hold.Children.Add(ghost); return hold;
+    }
+    Grid Secret(string hint, out PasswordBox box)
+    {
+        box = new PasswordBox { Width = 300, Height = 36, FontSize = 14, Background = Brushes.Transparent, Foreground = white, CaretBrush = white, BorderThickness = default, VerticalContentAlignment = VerticalAlignment.Center, Padding = new(12, 0, 12, 0) }; AutomationProperties.SetName(box, hint);
+        var ghost = Look.Text(hint, 14, Pale(0.6)); ghost.Margin = new(15, 0, 0, 0); ghost.IsHitTestVisible = false;
+        var typed = box; typed.PasswordChanged += (_, _) => ghost.Show(typed.Password.Length == 0);
+        var hold = new Grid(); hold.Children.Add(box); hold.Children.Add(ghost); return hold;
+    }
     Grid Model()
     {
-        var busy = link.Step is Link.Steps.Waiting or Link.Steps.Checking; var middle = new StackPanel { Height = 132 }; void Add(FrameworkElement e, double above = 0) { e.HorizontalAlignment = HorizontalAlignment.Center; e.Margin = new(0, above, 0, 0); middle.Children.Add(e); }
-        switch (link.Step)
+        var bailian = agent.Brain.Home == ModelHome.Bailian; var busy = link.Step is Link.Steps.Waiting or Link.Steps.Checking; var middle = new StackPanel { MinHeight = 168 }; void Add(FrameworkElement e, double above = 0) { e.HorizontalAlignment = HorizontalAlignment.Center; e.Margin = new(0, above, 0, 0); middle.Children.Add(e); }
+        Add(Look.Row(8, Choice(L("百炼", "Bailian"), bailian, () => { if (!bailian) { pasting = false; choose(ModelHome.Bailian); } }), Choice("OpenRouter", !bailian, () => { if (bailian) { pasting = false; choose(ModelHome.OpenRouter); } })));
+        if (bailian)
+        {
+            switch (link.Step == Link.Steps.Done && pasting ? Link.Steps.Idle : link.Step)
+            {
+                case Link.Steps.Done: var tick = Look.Sign("\uE73E", 17); tick.Foreground = white; Add(Look.Row(9, tick, Look.Text(L("已连接百炼", "Bailian connected"), 18, white, FontWeights.SemiBold)), 8); Add(Look.Plain(L("换一个密钥", "Use another key"), 13, 0.72, () => { link.Show(ModelHome.Bailian, workspace); pasting = true; Fill(false); }), 12); break;
+                case Link.Steps.Checking: Add(Look.Text(L("正在核对…", "Checking…"), 15, white, FontWeights.Medium), 10); break;
+                default:
+                    if (link.Step == Link.Steps.Failed) Add(new Border { CornerRadius = new(15), Background = Look.Brush(0, 0.28), Padding = new(14, 6, 14, 7), Child = Look.Text(link.Problem, 13, white, FontWeights.Medium) });
+                    var spaceHold = Field(L("业务空间 ID", "Workspace ID"), workspace, out var space); var keyHold = Secret(L("百炼 API Key", "Bailian API key"), out var key);
+                    void Keep() { workspace = space.Text.Trim(); remember(workspace); var k = key.Password; if (k.Trim().Length == 0 || workspace.Length == 0) return; key.Clear(); _ = link.PasteBailian(k, workspace); }
+                    space.KeyDown += (_, e) => { if (e.Key == System.Windows.Input.Key.Return) { e.Handled = true; key.Focus(); } };
+                    key.KeyDown += (_, e) => { if (e.Key == System.Windows.Input.Key.Return) { e.Handled = true; Keep(); } };
+                    Add(new Border { CornerRadius = new(18), Background = Look.Brush(0, 0.24), Child = spaceHold }, 12); Add(new Border { CornerRadius = new(18), Background = Look.Brush(0, 0.24), Child = keyHold }, 8); Add(Look.Pill(L("保存", "Save"), true, Keep), 10);
+                    Add(Look.Plain(L("打开百炼控制台", "Open the Bailian console"), 13, 0.78, () => { try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("https://bailian.console.aliyun.com/cn-beijing/?tab=model#/api-key") { UseShellExecute = true }); } catch (Exception) { } }), 6);
+                    Dispatcher.BeginInvoke(() => { if (workspace.Length == 0) space.Focus(); else key.Focus(); }, System.Windows.Threading.DispatcherPriority.Input); break;
+            }
+        }
+        else switch (link.Step)
         {
             case Link.Steps.Done: var tick = Look.Sign("\uE73E", 17); tick.Foreground = white; Add(Look.Row(9, tick, Look.Text(L("已连接 OpenRouter", "OpenRouter connected"), 18, white, FontWeights.SemiBold)), 8); Add(Look.Plain(L("换一个账号", "Use another account"), 13, 0.72, () => _ = link.Start()), 12); break;
             case Link.Steps.Checking: Add(Look.Text(L("正在核对…", "Checking…"), 15, white, FontWeights.Medium), 10); break;
             case Link.Steps.Waiting: Add(Look.Text(L("请在浏览器里登录并授权，完成后会自动回来", "Sign in and approve in the browser. You’ll come back here by itself"), 15, white, FontWeights.Medium), 10); Add(Look.Pill(L("取消", "Cancel"), true, link.Cancel), 16); break;
             default:
                 if (link.Step == Link.Steps.Failed) Add(new Border { CornerRadius = new(15), Background = Look.Brush(0, 0.28), Padding = new(14, 6, 14, 7), Child = Look.Text(link.Problem, 13, white, FontWeights.Medium) });
-                Add(Look.Pill(L("在浏览器里连接", "Connect in the Browser"), false, () => _ = link.Start()), link.Step == Link.Steps.Failed ? 12 : 0);
+                Add(Look.Pill(L("在浏览器里连接", "Connect in the Browser"), false, () => _ = link.Start()), link.Step == Link.Steps.Failed ? 12 : 8);
                 if (!pasting) { Add(Look.Plain(L("我已经有密钥", "I already have a key"), 13, 0.78, () => { pasting = true; Fill(false); }), 10); break; }
                 var box = new PasswordBox { Width = 300, Height = 36, FontSize = 14, Background = Brushes.Transparent, Foreground = white, CaretBrush = white, BorderThickness = default, VerticalContentAlignment = VerticalAlignment.Center, Padding = new(12, 0, 12, 0) }; AutomationProperties.SetName(box, L("粘贴密钥，sk-or-…", "Paste a key, sk-or-…"));
                 var ghost = Look.Text(L("粘贴密钥，sk-or-…", "Paste a key, sk-or-…"), 14, Pale(0.6)); ghost.Margin = new(15, 0, 0, 0); ghost.IsHitTestVisible = false; box.PasswordChanged += (_, _) => ghost.Show(box.Password.Length == 0); var hold = new Grid(); hold.Children.Add(box); hold.Children.Add(ghost);
@@ -70,7 +103,8 @@ sealed class Welcome : Window
                 Add(Look.Row(8, new Border { CornerRadius = new(18), Background = Look.Brush(0, 0.24), Child = hold }, Look.Pill(L("保存", "Save"), true, Keep)), 12); Dispatcher.BeginInvoke(() => box.Focus(), System.Windows.Threading.DispatcherPriority.Input); break;
         }
         FrameworkElement next = link.Step == Link.Steps.Done ? Main(L("继续", "Continue"), () => Go(2)) : Look.Plain(L("以后再说", "Later"), 13, 0.68, () => Go(2));
-        return Spread((Head(L("接上大脑", "Give it a brain"), L("听和看都在本机完成，想下一步怎么做要请教模型。\n用你自己的 OpenRouter 账号，按用量付费。", "Hearing and seeing happen on this PC. Deciding what to do takes a model.\nUse your own OpenRouter account and pay for what you use.")), 0), (Sea(84, busy ? Wave.Motions.Run : Wave.Motions.Calm), -1), (middle, -1), (Private(Notice + L("密钥只存进这台电脑的凭据管理器。", " Your key stays in this PC’s Credential Manager.")), 0), (new Border { Height = 42, Child = next }, 14));
+        var sub = bailian ? L("听和看都在本机完成，想下一步怎么做要请教模型。\n默认用阿里云百炼，也可以改回 OpenRouter。", "Hearing and seeing happen on this PC. Deciding what to do takes a model.\nBailian is the default. OpenRouter is still here if you want it.") : L("听和看都在本机完成，想下一步怎么做要请教模型。\n用你自己的 OpenRouter 账号，按用量付费。", "Hearing and seeing happen on this PC. Deciding what to do takes a model.\nUse your own OpenRouter account and pay for what you use.");
+        return Spread((Head(L("接上大脑", "Give it a brain"), sub), 0), (Sea(72, busy ? Wave.Motions.Run : Wave.Motions.Calm), -1), (middle, -1), (Private(Notice + L("密钥只存进这台电脑的凭据管理器。", " Your key stays in this PC’s Credential Manager.")), 0), (new Border { Height = 42, Child = next }, 14));
     }
     Grid Ready()
     {
