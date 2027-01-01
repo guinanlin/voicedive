@@ -28,7 +28,7 @@ public sealed class Mock : IDisposable
         {
             var path = c.Request.Url!.AbsolutePath.Trim('/'); string body; using (var r = new StreamReader(c.Request.InputStream, Encoding.UTF8)) body = await r.ReadToEndAsync(); if (path != "key") Asked.Enqueue((path, body));
             if (path == "chat/completions") { await Stream(c, body); return; }
-            var (code, o) = path switch { "key" => (c.Request.Headers["Authorization"] is "Bearer none" or null ? 401 : 200, "{\"data\":{}}"), "decisions" => (200, Decide(body)), "auth/keys" => (200, "{\"key\":\"sk-made-up\"}"), _ => (404, "{}") };
+            var (code, o) = path switch { "key" or "models" => (c.Request.Headers["Authorization"] is "Bearer none" or null ? 401 : 200, "{\"data\":{}}"), "decisions" or "systemone" => (200, Decide(body)), "auth/keys" => (200, "{\"key\":\"sk-made-up\"}"), _ => (404, "{}") };
             c.Response.StatusCode = code; c.Response.ContentType = "application/json"; await c.Response.OutputStream.WriteAsync(Encoding.UTF8.GetBytes(o)); c.Response.Close();
         }
         catch (Exception e) when (e is HttpListenerException or IOException or ObjectDisposedException or InvalidOperationException) { }

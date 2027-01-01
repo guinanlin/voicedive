@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
+using Interop.UIAutomationClient;
 using VoiceDive;
 
 /// <summary>Runs the finished app on a real Windows desktop, speaks to it with recordings, and checks what it does to other windows. The models are made up (see Mock).</summary>
@@ -53,6 +54,18 @@ static partial class Drive
         using var p = Process.Start(new ProcessStartInfo("powershell", ["-NoProfile", "-Command", s]) { UseShellExecute = false })!; p.WaitForExit(20_000);
     }
     static void Check(bool ok, string what) { Console.WriteLine($"{(ok ? "ok  " : "FAIL")} {what}"); if (!ok) bad++; }
+    /// <summary>Presses a named control in the VoiceDive window. The setup page is no longer one fixed click.</summary>
+    static bool Press(string name)
+    {
+        try
+        {
+            var uia = new CUIAutomation(); var window = uia.GetRootElement().FindFirst(TreeScope.TreeScope_Children, uia.CreatePropertyCondition(30005, "VoiceDive"));
+            var button = window?.FindFirst(TreeScope.TreeScope_Descendants, uia.CreatePropertyCondition(30005, name));
+            if (button?.GetCurrentPattern(10000) is not IUIAutomationInvokePattern invoke) return false;
+            invoke.Invoke(); return true;
+        }
+        catch (COMException) { return false; }
+    }
 
     /// <summary>The first steps of somebody who has just installed the app, page by page, without signing in.</summary>
     public static async Task<int> Welcome(string app, string pictures)
@@ -74,7 +87,8 @@ static partial class Drive
         void Tap(byte k) { keybd_event(k, 0, 0, 0); keybd_event(k, 0, 2, 0); }
         if (Process.GetProcessesByName("WindowsTerminal").FirstOrDefault(t => t.MainWindowHandle != 0) is { } console) ShowWindow(console.MainWindowHandle, 6);
         var p = Open(); Check(await Until(25, () => Title(GetForegroundWindow()) == "VoiceDive"), "the welcome window opens"); await Task.Delay(1200); Tap(0x0D); await Task.Delay(1200);
-        SetCursorPos(GetSystemMetrics(0) / 2, GetSystemMetrics(1) / 2 + 24); mouse_event(2, 0, 0, 0, 0); mouse_event(4, 0, 0, 0, 0); await Task.Delay(800); foreach (var c in "SKMADEUP") Tap((byte)c); await Task.Delay(300); Shot("key"); Tap(0x0D); await Task.Delay(1500); Shot("connected");
+        // The model page now offers Bailian and OpenRouter. Tests still paste an OpenRouter key, which sits behind "I already have a key".
+        Check(await Until(8, () => Press("I already have a key")), "the OpenRouter key field can be opened"); await Task.Delay(800); foreach (var c in "SKMADEUP") Tap((byte)c); await Task.Delay(300); Shot("key"); Tap(0x0D); await Task.Delay(1500); Shot("connected");
         string List() { using var q = Process.Start(new ProcessStartInfo("cmdkey", ["/list"]) { RedirectStandardOutput = true, UseShellExecute = false })!; return q.StandardOutput.ReadToEnd(); }
         Check(List().Contains("VoiceDive"), "the key is in the Credential Manager"); Tap(0x0D); await Task.Delay(1200); Shot("ready"); Tap(0x0D); Check(await Until(15, () => LogText().Contains("mic on")), "“Start Talking” starts the first session"); await Task.Delay(1200); Shot("first"); p.Kill(); p.WaitForExit();
         File.Delete(Path.Combine(home, "VoiceDive.log")); p = Open(); Check(await Until(20, () => LogText().Contains("mic on")), "the next time it starts by itself"); await Task.Delay(800); Shot("again"); File.WriteAllBytes(Path.Combine(say, "a.tmp"), File.ReadAllBytes(Path.Combine("voices", "en", "question.wav"))); File.Move(Path.Combine(say, "a.tmp"), Path.Combine(say, "a.wav"));

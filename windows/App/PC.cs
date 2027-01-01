@@ -43,18 +43,22 @@ sealed class PC : IPlatform
 /// <summary>Keeps the key in the Windows Credential Manager, readable for this user of this PC only.</summary>
 sealed unsafe class Vault : IKeys
 {
-    const string Name = "VoiceDive OpenRouter";
-    public string? Read()
+    const string OpenRouter = "VoiceDive OpenRouter", Bailian = "VoiceDive Bailian";
+    static string Name(string home) => home == "bailian" ? Bailian : OpenRouter;
+    public string? Read() => Read("openrouter");
+    public bool Write(string key) => Write("openrouter", key);
+    public string? Read(string home)
     {
-        if (!Native.CredRead(Name, 1, 0, out var c)) return null;
+        if (!Native.CredRead(Name(home), 1, 0, out var c)) return null;
         try { return c->Size > 0 ? new string((char*)c->Blob, 0, c->Size / 2) : null; } finally { Native.CredFree(c); }
     }
-    public bool Write(string key)
+    public bool Write(string home, string key)
     {
-        fixed (char* n = Name, u = "openrouter", k = key)
+        var name = Name(home); var user = home == "bailian" ? "bailian" : "openrouter";
+        fixed (char* n = name, u = user, k = key)
         {
             var c = new Native.CREDENTIAL { Type = 1, Target = n, User = u, Blob = (byte*)k, Size = key.Length * 2, Persist = 2 };
-            return Native.CredWrite(&c, 0) && Read() == key;
+            return Native.CredWrite(&c, 0) && Read(home) == key;
         }
     }
 }

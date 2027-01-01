@@ -67,7 +67,14 @@ public interface IVoice
     double QuietSince { get; }
 }
 
-public interface IKeys { string? Read(); bool Write(string key); }
+public interface IKeys
+{
+    string? Read();
+    bool Write(string key);
+    /// <summary>The key kept for one model service. The older single key is OpenRouter.</summary>
+    string? Read(string home) => Read();
+    bool Write(string home, string key) => Write(key);
+}
 
 public interface IPlatform
 {

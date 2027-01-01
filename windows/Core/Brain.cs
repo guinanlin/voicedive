@@ -8,29 +8,51 @@ using static VoiceDive.Lang;
 
 namespace VoiceDive;
 
+/// <summary>Which model service the fast brain and the slow brain talk to.</summary>
+public enum ModelHome { Bailian, OpenRouter }
+
 /// <summary>Talks to the models. Keeps connections warm and uses whichever network route answers first.</summary>
 public sealed class Brain
 {
     /// <summary>Tried in order; one that refuses (for example because it is not offered in this region) is skipped for the rest of the run.</summary>
     public static string[] FastModels = ["perplexity/guardian-1-decider", "nvidia/nemotron-3.5-decision-8b", "cloudflare/clef-flash", "subquadratic/subq-snap-1.3"];
     public static string Slow = "qwen/qwen3.8-flash";
-    readonly string at; readonly HttpClient system, direct; volatile HttpClient session;
+    public const string BailianFast = "decision-model", BailianSlow = "qwen3.8-flash";
+    string at; readonly HttpClient system, direct; volatile HttpClient session;
     readonly Lock gate = new(); Usage used; readonly HashSet<string> refused = []; volatile string problem = ""; volatile string? key;
     /// <summary>Why the last request failed, in words for the user.</summary>
     public string Problem => problem;
     public string? Key { get => key; set => key = string.IsNullOrWhiteSpace(value) ? null : value.Trim(); }
+    /// <summary>The service in use. Bailian is the default; OpenRouter stays available.</summary>
+    public ModelHome Home { get; private set; }
+    /// <summary>The Bailian workspace whose Beijing address is called. Empty until the user fills it in.</summary>
+    public string? Workspace { get; private set; }
     /// <summary>Everything used since the app was opened.</summary>
     public Usage Used { get { lock (gate) return used; } }
     /// <summary>Called after every answer with what it took, on any thread.</summary>
     public Action<Usage>? OnUse;
     void Count(Usage u) { if (u == default) return; lock (gate) used += u; OnUse?.Invoke(u); }
+    bool Bailian => Home == ModelHome.Bailian;
+    string Ping => Bailian ? "models" : "key";
 
-    public Brain(string? key = null, string at = "https://openrouter.ai/api/v1/")
+    readonly bool pinned;
+    public Brain(string? key = null, string? at = null) : this(ModelHome.OpenRouter, key, null, at) { }
+    public Brain(ModelHome home, string? key, string? workspace, string? at = null)
     {
-        this.at = at; Key = key;
+        Home = home; Workspace = Clean(workspace); pinned = at != null; this.at = at ?? Address(home, Workspace); Key = key;
         static HttpClient Route(bool proxy) => new(new SocketsHttpHandler { UseProxy = proxy, PooledConnectionIdleTimeout = TimeSpan.FromSeconds(90), PooledConnectionLifetime = TimeSpan.FromMinutes(10), ConnectTimeout = TimeSpan.FromSeconds(6), AutomaticDecompression = DecompressionMethods.All, EnableMultipleHttp2Connections = true }) { Timeout = Timeout.InfiniteTimeSpan, DefaultRequestVersion = HttpVersion.Version20, DefaultVersionPolicy = HttpVersionPolicy.RequestVersionOrLower };
         system = Route(true); direct = Route(false); session = system;
     }
+    /// <summary>Points this brain at the other service, or at another Bailian workspace, without dropping the warm connections.</summary>
+    public void Use(ModelHome home, string? key, string? workspace, string? address = null)
+    {
+        Home = home; Workspace = Clean(workspace); if (address != null) at = address; else if (!pinned) at = Address(home, Workspace); Key = key; lock (gate) refused.Clear(); problem = "";
+    }
+    public static string? Clean(string? workspace)
+    {
+        var s = workspace?.Trim(); return s is { Length: >= 3 and <= 80 } && s.All(c => char.IsAsciiLetterOrDigit(c) || c == '-') ? s : null;
+    }
+    public static string Address(ModelHome home, string? workspace) => home != ModelHome.Bailian ? "https://openrouter.ai/api/v1/" : Clean(workspace) is { } id ? $"https://{id}.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/" : "";
     HttpClient Other(HttpClient c) => c == direct ? system : direct;
     string Name(HttpClient c) => c == direct ? "direct" : "system proxy";
 
@@ -51,13 +73,13 @@ public sealed class Brain
     /// <summary>Opens connections and picks the faster of the system proxy and a direct route.</summary>
     public async Task Warm(CancellationToken ct = default)
     {
-        if (key == null) return;
+        if (key == null || at.Length == 0) return;
         async Task<(HttpClient, double)?> Try(HttpClient c)
         {
             try
             {
                 double t = 0;
-                for (int i = 0; i < 3; i++) { var s = Clock.Now; if ((await Ask(c, "key", null, 4, ct).ConfigureAwait(false)).Code != 200) return null; if (i > 0) t += Clock.Now - s; }
+                for (int i = 0; i < 3; i++) { var s = Clock.Now; if ((await Ask(c, Ping, null, 4, ct).ConfigureAwait(false)).Code != 200) return null; if (i > 0) t += Clock.Now - s; }
                 return (c, t / 2);
             }
             catch (Exception e) when (e is HttpRequestException or OperationCanceledException) { return null; }
@@ -77,9 +99,9 @@ public sealed class Brain
         {
             while (true)
             {
-                await Task.Delay(8000, ct).ConfigureAwait(false); if (key == null) continue;
-                async Task Ping(HttpClient c) { try { await Ask(c, "key", null, 4, ct).ConfigureAwait(false); } catch (Exception e) when (e is HttpRequestException or OperationCanceledException) { } }
-                await Task.WhenAll(Ping(system), Ping(direct)).ConfigureAwait(false);
+                await Task.Delay(8000, ct).ConfigureAwait(false); if (key == null || at.Length == 0) continue;
+                async Task Keep(HttpClient c) { try { await Ask(c, Ping, null, 4, ct).ConfigureAwait(false); } catch (Exception e) when (e is HttpRequestException or OperationCanceledException) { } }
+                await Task.WhenAll(Keep(system), Keep(direct)).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException) { }
@@ -94,8 +116,21 @@ public sealed class Brain
         while (open.Count > 0) { var t = await Task.WhenAny(open).ConfigureAwait(false); open.Remove(t); if (await t.ConfigureAwait(false) is { Item1: < 500 } r) { cts.Cancel(); return r; } }
         return null;
     }
-    /// <summary>Whether OpenRouter knows this key; null when it cannot be reached.</summary>
-    public async Task<bool?> Accepts(string k) => await Answer(k).ConfigureAwait(false) is { } a ? a.Code == 200 : null;
+    /// <summary>Whether the service in use knows this key; null when it cannot be reached.</summary>
+    public async Task<bool?> Accepts(string k)
+    {
+        if (!Bailian) return await Answer(k).ConfigureAwait(false) is { } a ? a.Code == 200 : null;
+        if (at.Length == 0) { problem = L("先填写百炼的业务空间 ID", "Fill in the Bailian workspace ID first"); return false; }
+        using var cts = new CancellationTokenSource();
+        async Task<int?> Try(HttpClient c) { try { return (await Ask(c, "models", null, 10, cts.Token, k).ConfigureAwait(false)).Code; } catch (Exception e) when (e is HttpRequestException or OperationCanceledException) { return null; } }
+        var open = new List<Task<int?>> { Try(system), Try(direct) };
+        while (open.Count > 0)
+        {
+            var t = await Task.WhenAny(open).ConfigureAwait(false); open.Remove(t);
+            if (await t.ConfigureAwait(false) is int code and < 500) { cts.Cancel(); return code == 200; }
+        }
+        return null;
+    }
     /// <summary>Turns the code from the browser sign-in into a key. The code works once, so it is sent once, over a route that is known to work.</summary>
     public async Task<string?> Redeem(string code, string verifier)
     {
@@ -113,7 +148,8 @@ public sealed class Brain
     /// <summary>Asks the decision model. If it is slow or refuses, the next model is asked too, and the earliest answer wins.</summary>
     public async Task<Decision?> Decide(DecisionRequest q, CancellationToken ct = default)
     {
-        var c = Clock.Now; string[] models; lock (gate) models = [.. FastModels.Where(m => !refused.Contains(m))]; if (models.Length == 0) models = FastModels;
+        if (Bailian && at.Length == 0) { problem = L("先填写百炼的业务空间 ID", "Fill in the Bailian workspace ID first"); return null; }
+        var c = Clock.Now; string[] models; lock (gate) models = Bailian ? [BailianFast] : [.. FastModels.Where(m => !refused.Contains(m))]; if (models.Length == 0) models = FastModels;
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct); var next = 0; var open = new List<Task<Decision?>>();
         // The first model is asked over both routes at once; the next model joins if both are slow or fail.
         void Send(bool other) => open.Add(One(models[next], q, other, cts.Token));
@@ -135,7 +171,7 @@ public sealed class Brain
         var now = session; var c = otherRoute ? Other(now) : now;
         try
         {
-            var (code, text) = await Ask(c, "decisions", q.Body(model), 3, ct).ConfigureAwait(false);
+            var (code, text) = await Ask(c, Bailian ? "systemone" : "decisions", q.Body(model), Bailian ? 4 : 3, ct).ConfigureAwait(false);
             if (code == 200) { if (otherRoute && !ct.IsCancellationRequested) session = c; return Decision.Read(text, q.Actions); }
             Log.Note($"{model} refused: http {code}"); if (code is 400 or 403 or 404 or 422) lock (gate) refused.Add(model);
             problem = code == 403 ? L("判断模型在当前地区不可用", "The decision model is not offered in this region") : Say(code);
@@ -146,7 +182,7 @@ public sealed class Brain
         }
         return null;
     }
-    static string Say(int code) => code switch { 401 => L("密钥无效", "the key is not valid"), 402 => L("余额不足", "the OpenRouter balance is used up"), _ => L($"模型服务出错 {code}", $"model service error {code}") };
+    string Say(int code) => code switch { 401 => L("密钥无效", "the key is not valid"), 402 => Bailian ? L("百炼余额或免费额度不足", "the Bailian balance or free quota is used up") : L("余额不足", "the OpenRouter balance is used up"), _ => L($"模型服务出错 {code}", $"model service error {code}") };
     public sealed class ModelException(string why) : Exception(why);
 
     /// <summary>A reply that starts arriving at once and is kept until somebody reads it or cancels it.</summary>
@@ -162,12 +198,16 @@ public sealed class Brain
     {
         JsonNode content = user;
         if (picture != null) content = new JsonArray(new JsonObject { ["type"] = "text", ["text"] = user }, new JsonObject { ["type"] = "image_url", ["image_url"] = new JsonObject { ["url"] = "data:image/jpeg;base64," + Convert.ToBase64String(picture) } });
-        var body = new JsonObject
+        var body = (Bailian ? new JsonObject
+        {
+            ["model"] = BailianSlow, ["stream"] = true, ["max_tokens"] = maxTokens, ["temperature"] = 0.2, ["enable_thinking"] = false, ["stream_options"] = new JsonObject { ["include_usage"] = true },
+            ["messages"] = new JsonArray(new JsonObject { ["role"] = "system", ["content"] = system }, new JsonObject { ["role"] = "user", ["content"] = content }),
+        } : new JsonObject
         {
             ["model"] = Slow, ["stream"] = true, ["max_tokens"] = maxTokens, ["temperature"] = 0.2, ["reasoning"] = new JsonObject { ["enabled"] = false }, ["usage"] = new JsonObject { ["include"] = true },
             ["messages"] = new JsonArray(new JsonObject { ["role"] = "system", ["content"] = system }, new JsonObject { ["role"] = "user", ["content"] = content }),
-        }.ToJsonString(Json.Loose);
-        var t = new Talk(); _ = Task.Run(() => Run(t, body)); return t;
+        }).ToJsonString(Json.Loose);
+        var t = new Talk(); if (Bailian && at.Length == 0) { t.Pipe.Writer.TryComplete(new ModelException(L("先填写百炼的业务空间 ID", "Fill in the Bailian workspace ID first"))); return t; } _ = Task.Run(() => Run(t, body)); return t;
     }
     async Task Run(Talk t, string body)
     {

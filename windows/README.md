@@ -5,7 +5,7 @@
 - 下载：[VoiceDive-0.2.0-Windows-Setup.exe](https://github.com/KinGao294/voicedive/releases/download/windows-v0.2.0/VoiceDive-0.2.0-Windows-Setup.exe)，194 MB。
 - 需要 64 位的 Windows 10（2004 或更高）或 Windows 11，要有话筒。目前只在 GitHub 的云端机器（Windows Server 2025）上试过。
 - 装好以后约 400 MB，其中一半是语音识别模型。录音只在本机识别，不上传。
-- 不要管理员权限。记忆文档、设置和统计在 `%APPDATA%\VoiceDive`，日志在 `%LOCALAPPDATA%\VoiceDive`，OpenRouter 密钥在 Windows 的凭据管理器里。
+- 不要管理员权限。记忆文档、设置和统计在 `%APPDATA%\VoiceDive`，日志在 `%LOCALAPPDATA%\VoiceDive`。默认用阿里云百炼：快脑是 `decision-model`，慢脑是 `qwen3.8-flash`，要填北京地域的业务空间 ID 和 API Key。OpenRouter 仍可在「模型连接」里改回去。两套密钥都只存在 Windows 的凭据管理器里。
 - 安装包还没有买签名证书，第一次打开时 Windows 会拦一下：点「更多信息」，再点「仍要运行」。开着「智能应用控制」的电脑会直接拒绝，目前没有别的办法。
 
 ## 请帮忙试试这几样

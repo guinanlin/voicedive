@@ -43,7 +43,11 @@ sealed class Program : Application
 #if TESTING
         at = Environment.GetEnvironmentVariable("VOICEDIVE_API"); key = Environment.GetEnvironmentVariable("VOICEDIVE_KEY"); if (Environment.GetEnvironmentVariable("VOICEDIVE_SAY") is { Length: > 0 } say) microphone = new Recordings(say); if (Environment.GetEnvironmentVariable("VOICEDIVE_KEEP") is { Length: > 0 } keep) microphone = new Keeping(microphone, keep);
 #endif
-        pc = new(microphone); key ??= pc.Keys.Read(); brain = at == null ? new(key) : new(key, at); SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher));
+        pc = new(microphone); var homeName = settings.Text("provider") == "openrouter" ? "openrouter" : "bailian"; var workspace = settings.Text("bailianWorkspace");
+#if TESTING
+        if (at != null) homeName = "openrouter";   // the made-up service in tests still speaks OpenRouter
+#endif
+        key ??= pc.Keys.Read(homeName); brain = at == null ? new(homeName == "bailian" ? ModelHome.Bailian : ModelHome.OpenRouter, key, workspace) : new(key, at); SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher));
         agent = new(pc, brain, settings, Memory.In(home), Path.Combine(home, "usage.json"), () => Recogniser.In(Path.Combine(AppContext.BaseDirectory, "model")));
         link = new(brain, pc.Keys, u => { using var p = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(u) { UseShellExecute = true }); });
         pc.Reindexed = () => Dispatcher.BeginInvoke(agent.Reindexed); pc.Index();
@@ -73,12 +77,18 @@ sealed class Program : Application
     void Toggle() { if (!Finished) { OpenSetup(); return; } if (agent.Mode == Agent.Phase.Off) panel.Appear(); agent.Toggle(); }
     void OpenSetup()
     {
-        if (agent.Mode != Agent.Phase.Off) agent.End();
+        if (agent.Mode != Agent.Phase.Off) agent.End(); panel.Vanish();
         if (welcome != null) { welcome.Activate(); return; }
-        var w = welcome = new(link, agent, Finished ? 1 : 0, Use, () => { Finished = true; welcome?.Close(); Toggle(); }); w.Closed += (_, _) => { welcome = null; link.Cancel(); link.Changed = null; if (Finished) panel.Appear(); }; w.Show(); w.Activate();
+        var w = welcome = new(link, agent, Finished ? 1 : 0, Use, () => { Finished = true; welcome?.Close(); Toggle(); }, Choose, id => settings.Set("bailianWorkspace", id), settings.Text("bailianWorkspace")); w.Closed += (_, _) => { welcome = null; link.Cancel(); link.Changed = null; if (Finished) panel.Appear(); }; w.Show(); w.Activate();
     }
     /// <summary>Changes everything at once: what is shown, said and listened for.</summary>
     void Use(Tongue t) { if (t == Lang.Current) return; if (on) agent.End(); Lang.Current = t; settings.Set("lang", t == Tongue.Zh ? "zh" : "en"); panel.Refresh(); welcome?.Again(); }
+    /// <summary>Keeps both services. The one chosen here is the one the next sentence uses.</summary>
+    void Choose(ModelHome home)
+    {
+        settings.Set("provider", home == ModelHome.Bailian ? "bailian" : "openrouter");
+        link.Show(home, settings.Text("bailianWorkspace")); welcome?.Again(); panel.Refresh();
+    }
 
     // MARK: the menu beside the clock
 
@@ -90,10 +100,11 @@ sealed class Program : Application
         agent.Memory.Reload(); var now = agent.Memory.Book.Ack ?? Notebook.UsualAck; var ack = Item(L($"应声：{now}", $"Answers With “{now}”"));
         foreach (var a in Notebook.Acks.Prepend(now).Distinct()) ack.DropDownItems.Add(Item(a, () => { if (agent.Memory.Edit(b => b.AnswerWith(a))) agent.Mouth.Say(a, true); }, a == now)); ack.DropDownItems.Add(line()); ack.DropDownItems.Add(Item(L("自己写一句…", "Something Else…"), agent.OpenMemory));
         var language = Item(L("语言 Language", "Language 语言")); language.DropDownItems.Add(Item("中文", () => Use(Tongue.Zh), Zh)); language.DropDownItems.Add(Item("English", () => Use(Tongue.En), !Zh));
+        var models = Item(L("模型服务", "Model Service")); models.DropDownItems.Add(Item(L("百炼", "Bailian"), () => Choose(ModelHome.Bailian), brain.Home == ModelHome.Bailian)); models.DropDownItems.Add(Item("OpenRouter", () => Choose(ModelHome.OpenRouter), brain.Home == ModelHome.OpenRouter));
         var stats = Item(L("用量统计", "Statistics")); void Sum(string t, string s) => stats.DropDownItems.Add(Item($"{t}    {s}"));
         if (agent.Used.Sessions > 0) Sum(on ? L("这次", "This Session") : L("上次", "Last Session"), agent.Used.Text); Sum(L("今天", "Today"), agent.Ledger.Total(1).Summary); Sum(L("最近 7 天", "Last 7 Days"), agent.Ledger.Total(7).Summary); Sum(L("全部", "All Time"), agent.Ledger.Total().Summary);
         Add(talk, line(), Item(L("显示小窗", "Show Window"), () => { if (panel.IsVisible) panel.Vanish(); else panel.Appear(); }, panel.IsVisible), Item(L("语音回复", "Spoken Replies"), () => agent.Speak(agent.Silent), !agent.Silent), ack, Item(L("发送、删除、付款前先问我", "Ask Before Sending, Deleting or Paying"), () => agent.AskFirst = !agent.AskFirst, agent.AskFirst), line(),
-            Item(L("记忆文档…", "Memory Document…"), agent.OpenMemory), Item(L("模型连接…", "Model Connection…"), OpenSetup), language, line(), stats, Item(L("退出 VoiceDive", "Quit VoiceDive"), Shutdown));
+            Item(L("记忆文档…", "Memory Document…"), agent.OpenMemory), Item(L("模型连接…", "Model Connection…"), OpenSetup), models, language, line(), stats, Item(L("退出 VoiceDive", "Quit VoiceDive"), Shutdown));
     }
 
     // MARK: the user's own mouse
